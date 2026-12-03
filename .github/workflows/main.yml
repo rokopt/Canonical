@@ -43,7 +43,7 @@ jobs:
     needs: release
     strategy:
       matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, windows-latest]
+        os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest]
         include:
           - os: ubuntu-latest
             lib_path: target/release/libcanonical_lean.so
@@ -51,8 +51,6 @@ jobs:
           - os: ubuntu-24.04-arm
             lib_path: target/release/libcanonical_lean.so
             asset: libcanonical_lean_aarch64.so
-          - os: macos-latest
-            lib_path: target/release/libcanonical_lean.dylib
           - os: windows-latest
             lib_path: target/x86_64-pc-windows-gnu/release/canonical_lean.dll
 
