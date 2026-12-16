@@ -20,6 +20,8 @@ burn-store = "0.21.0"
 # Same version and features as burn's own (through cubecl-wgpu).
 wgpu = "29"
 futures-lite = "2"
+# Training examples are written as safetensors.
+safetensors = "0.7.0"
 
 [build-dependencies]
 burn-onnx = "0.21.0"
