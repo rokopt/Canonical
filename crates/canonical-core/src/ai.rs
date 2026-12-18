@@ -11,6 +11,10 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use burn::backend::wgpu::graphics::{AutoGraphicsApi, GraphicsApi};
+use burn::backend::wgpu::{WgpuDevice, WgpuRuntime};
+use burn::cubecl::device::{Device, DeviceId};
+use burn::cubecl::Runtime;
 use burn::tensor::backend::Backend;
 use burn::tensor::{Int, Tensor, TensorData};
 use burn::{Dispatch, DispatchDevice};
@@ -90,12 +94,20 @@ fn symbols(path: &[Position]) -> Vec<u8> {
 
 const PAD: u8 = 11;
 
-/// The model, on wgpu's GPU (Metal, Vulkan or DX12), loaded when first needed. The lock
-/// also keeps problems from running at once.
+/// Burn panics without an adapter. On WSL on ARM, even attempting to create a device
+/// on lavapipe (a CPU adapter) can corrupt the Lean worker's heap. Check before loading
+/// the model. wgpu prefers non-CPU adapters unless CubeCL's override selects the CPU.
+fn use_wgpu(devices: &[DeviceId], default_device: Option<&str>) -> bool {
+    default_device != Some("Cpu") && devices.iter().any(|&id| WgpuDevice::from_id(id) != WgpuDevice::Cpu)
+}
+
+/// Load the model once, on the GPU if available. The lock also serializes inference.
 static MODEL: Lazy<Mutex<(Model, DispatchDevice)>> = Lazy::new(|| {
     let on = |device: DispatchDevice| (Model::from_embedded(&device), device);
     let cpu = || on(DispatchDevice::NdArray(Default::default()));
-    let model = if gpu_available() {
+    let devices = WgpuRuntime::enumerate_all_devices(&AutoGraphicsApi::backend());
+    let default_device = std::env::var("CUBECL_WGPU_DEFAULT_DEVICE").ok();
+    let model = if use_wgpu(&devices, default_device.as_deref()) {
         // Should device creation still fail, burn panics: fall back to the CPU.
         panic::catch_unwind(|| on(DispatchDevice::default())).unwrap_or_else(|_| cpu())
     } else {
@@ -103,28 +115,6 @@ static MODEL: Lazy<Mutex<(Model, DispatchDevice)>> = Lazy::new(|| {
     };
     Mutex::new(model)
 });
-
-/// Whether the adapter that wgpu picks for burn's default device is a real GPU.
-///
-/// Asked up front because burn panics when there is no adapter, or when creating a device
-/// on it fails. That happens with lavapipe, the CPU Vulkan driver that is the only adapter
-/// under WSL on ARM: wgpu-hal panics partway through device creation, and even though the
-/// panic is caught, the heap is left corrupted and the process crashes soon after. A CPU
-/// adapter wouldn't beat NdArray anyway.
-fn gpu_available() -> bool {
-    use burn::backend::wgpu::graphics::{AutoGraphicsApi, GraphicsApi};
-    // As cubecl-wgpu does for `WgpuDevice::DefaultDevice`.
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-        backends: AutoGraphicsApi::backend().into(),
-        ..wgpu::InstanceDescriptor::new_without_display_handle()
-    });
-    let adapter = futures_lite::future::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-        power_preference: wgpu::PowerPreference::HighPerformance,
-        force_fallback_adapter: false,
-        compatible_surface: None,
-    }));
-    matches!(adapter, Ok(adapter) if adapter.get_info().device_type != wgpu::DeviceType::Cpu)
-}
 
 pub struct Symbols {
     pub token_positions: TensorData,
@@ -196,4 +186,22 @@ pub fn start(tokens: &Tokenization) {
         thread::sleep(DELAY.saturating_sub(started.elapsed()));
         WEIGHTS.compare_and_swap(&uniform, Arc::new(weight));
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn skip_wgpu_without_a_gpu() {
+        assert!(!use_wgpu(&[], None));
+        assert!(!use_wgpu(&[WgpuDevice::Cpu.to_id()], None));
+    }
+
+    #[test]
+    fn prefer_gpu_unless_cpu_is_requested() {
+        let devices = [WgpuDevice::Cpu.to_id(), WgpuDevice::IntegratedGpu(0).to_id()];
+        assert!(use_wgpu(&devices, None));
+        assert!(!use_wgpu(&devices, Some("Cpu")));
+    }
 }
